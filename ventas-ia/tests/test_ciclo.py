@@ -6,7 +6,9 @@ import pytest
 import train as cli
 from ventas import datos as datos_mod
 from ventas.datos import armar_compras, separar
-from ventas.modelo import decidir, entrenar, sugerir
+import numpy as np
+
+from ventas.modelo import comparar_versiones, decidir, entrenar, sugerir
 
 
 def test_tabla_de_compras(datos_sinteticos):
@@ -42,14 +44,34 @@ def test_entrena_y_sugiere(datos_sinteticos):
     assert all(s["accesorio"] != "Masilla" for s in sugerir(salida["bundle"], {"Placa", "Masilla"}))
 
 
-@pytest.mark.parametrize("f1,base,anterior,esperado", [
+def _cmp(dif, inf, sup):
+    return {"diferencia": dif, "ic95_inf": inf, "ic95_sup": sup}
+
+
+@pytest.mark.parametrize("f1,base,comparacion,esperado", [
     (0.60, 0.40, None, "activada"),
     (0.30, 0.40, None, "rechazada"),
-    (0.595, 0.40, 0.60, "activada"),   # cae menos de 0,01: se tolera
-    (0.55, 0.40, 0.60, "rechazada"),
+    (0.55, 0.40, _cmp(-0.05, -0.09, 0.01), "activada"),   # cae, pero dentro del ruido
+    (0.55, 0.40, _cmp(-0.05, -0.08, -0.02), "rechazada"),  # peor con evidencia
+    (0.30, 0.40, _cmp(0.05, 0.02, 0.08), "rechazada"),     # mejor que la activa pero no que la base
 ])
-def test_regla_de_activacion(f1, base, anterior, esperado):
-    assert decidir(f1, base, anterior)[0] == esperado
+def test_regla_de_activacion(f1, base, comparacion, esperado):
+    assert decidir(f1, base, comparacion)[0] == esperado
+
+
+def test_bootstrap_pareado():
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 2, 400)
+    test = pd.DataFrame({"A": y})
+    perfecta = {"A": y.copy()}
+    ruidosa = {"A": np.where(rng.random(400) < 0.3, 1 - y, y)}
+    # la misma versión contra sí misma: diferencia exactamente 0
+    igual = comparar_versiones(test, perfecta, perfecta, n=200)
+    assert igual["diferencia"] == 0 and igual["ic95_inf"] == 0 and igual["ic95_sup"] == 0
+    # una versión claramente peor queda con todo el intervalo por debajo de 0
+    peor = comparar_versiones(test, ruidosa, perfecta, n=200)
+    assert peor["ic95_sup"] < 0
+    assert decidir(0.7, 0.1, peor)[0] == "rechazada"
 
 
 def test_ciclo_completo_versiona_y_activa(datos_sinteticos, tmp_path, monkeypatch):
@@ -67,4 +89,5 @@ def test_ciclo_completo_versiona_y_activa(datos_sinteticos, tmp_path, monkeypatc
     m2 = cli.main([*args, "--mes-corte", "2026-05", "--version", "v2"])
     assert m2["version_anterior"] == "v1"
     assert m2["f1_version_anterior_test"] is not None
+    assert set(m2["comparacion_con_activa"]) >= {"diferencia", "ic95_inf", "ic95_sup"}
     assert (modelos / "v2" / "model.joblib").exists()

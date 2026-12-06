@@ -6,7 +6,8 @@ Corre como Job de Kubernetes (o con Docker Compose en local). Cada corrida:
   3. evalúa en train y en el/los mes(es) siguientes (test), contra la regresión
      logística, la línea base y la versión activa (re-evaluada sobre el mismo test)
   4. guarda model.joblib + metadata.json en <modelos>/vAAAAMMDD_HHMMSS/
-  5. si supera a la línea base y no empeora a la activa, actualiza <modelos>/active.json
+  5. si supera a la línea base y no es peor que la activa (bootstrap pareado por compra,
+     IC 95 % de la diferencia de F1), actualiza <modelos>/active.json
 
 Ejemplos:
   python train.py --datos ../datos --modelos ../modelos --mes-corte 2026-08
@@ -28,7 +29,7 @@ import joblib
 
 from ventas import almacen, registro
 from ventas.datos import armar_compras, cargar_lineas, separar
-from ventas.modelo import decidir, entrenar, evaluar_bundle
+from ventas.modelo import comparar_versiones, decidir, entrenar, evaluar_bundle, predecir_bundle
 
 LIBRERIAS = ["scikit-learn", "pandas", "numpy", "joblib"]
 MESES_VALIDACION = 3
@@ -97,12 +98,17 @@ def main(argv=None) -> dict:
     m = resultado["metricas"]
 
     # Comparación con la versión activa, sobre el mismo período de test
+    # con un bootstrap pareado por compra (las dos versiones puntúan las mismas compras)
     anterior = _version_activa(a.modelos)
-    f1_anterior = None
+    f1_anterior, comparacion = None, None
     if anterior:
         previo = joblib.load(io.BytesIO(almacen.leer(almacen.unir(a.modelos, anterior, "model.joblib"))))
         f1_anterior = round(evaluar_bundle(previo, test), 4)
-    decision, motivo = decidir(m["f1_test"], m["f1_baseline_test"], f1_anterior)
+        comparacion = comparar_versiones(test, predecir_bundle(bundle, test), predecir_bundle(previo, test))
+        print(f"vs {anterior}: diferencia {comparacion['diferencia']:+.3f}, IC 95 % "
+              f"[{comparacion['ic95_inf']:+.3f}, {comparacion['ic95_sup']:+.3f}] "
+              f"({comparacion['compras']} compras, {comparacion['remuestreos']} remuestreos)", flush=True)
+    decision, motivo = decidir(m["f1_test"], m["f1_baseline_test"], comparacion)
 
     # 4. Versionar y guardar
     metadata = {
@@ -115,6 +121,7 @@ def main(argv=None) -> dict:
         **resultado,
         "version_anterior": anterior,
         "f1_version_anterior_test": f1_anterior,
+        "comparacion_con_activa": comparacion,
         "resultado": decision,
         "motivo": motivo,
         "inicio": inicio.isoformat(timespec="seconds"),
