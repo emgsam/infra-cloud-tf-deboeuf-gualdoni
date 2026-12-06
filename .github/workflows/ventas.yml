@@ -1,0 +1,179 @@
+# Trabajo final: tests -> imágenes en Artifact Registry -> Helm en GKE, todo por OIDC (sin claves).
+#
+# Corre solo en cada push a main que toque el servicio, o a mano desde Actions > ventas.
+# En el primer despliegue (todavía no hay models/active.json en el bucket) entrena antes
+# de esperar a la API. A mano se puede pedir un reentrenamiento o la corrida de cierre de mes.
+#
+# Variables del repo (Settings > Secrets and variables > Actions > Variables). Las imprime
+# `tofu output github_variables` en terraform/envs/ventas. Mientras falten, publicar y
+# desplegar quedan salteados (gris), y el CI sigue verde. El proyecto va en VENTAS_PROJECT_ID
+# y no en GCP_PROJECT_ID: esa prende el publish de ci.yml de la plantilla (app, model, pow).
+#   VENTAS_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER_TF, GCP_DEPLOY_SERVICE_ACCOUNT,
+#   VENTAS_BUCKET, VENTAS_GSA, GKE_CLUSTER, GCP_ZONE (default us-central1-a),
+#   GCP_REGION (default us-central1), AR_REPOSITORY (default infra-cloud-template)
+name: ventas
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ventas-ia/**"
+      - "helm/charts/ventas/**"
+      - ".github/workflows/ventas.yml"
+  workflow_dispatch:
+    inputs:
+      entrenar:
+        description: "Reentrenar después de desplegar (corte automático)"
+        type: boolean
+        default: false
+      puntuar:
+        description: "Correr la puntuación de cierre de mes después de desplegar"
+        type: boolean
+        default: false
+      replicas:
+        description: "Réplicas de la API (con el HPA apagado)"
+        type: choice
+        options: ["1", "2", "3", "5"]
+        default: "2"
+      hpa:
+        description: "Prender el HPA (1 a 5 réplicas, 60 % de CPU) en lugar de réplicas fijas"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ventas-deploy
+  cancel-in-progress: false
+
+env:
+  REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+  ZONE: ${{ vars.GCP_ZONE || 'us-central1-a' }}
+  AR_REPO: ${{ vars.AR_REPOSITORY || 'infra-cloud-template' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ventas-ia
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: pytest
+        run: uv run --python 3.12 --with-requirements requirements-api.txt --with pytest --with httpx pytest -q
+
+  publicar:
+    needs: test
+    if: vars.VENTAS_PROJECT_ID != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER_TF != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER_TF }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+
+      - name: build y push de ventas-api y ventas-trainer
+        env:
+          AR: ${{ env.REGION }}-docker.pkg.dev/${{ vars.VENTAS_PROJECT_ID }}/${{ env.AR_REPO }}
+        run: |
+          for img in api trainer; do
+            mapfile -t refs < <(./scripts/compute-tags.sh "$AR/ventas-$img" "$GITHUB_SHA" "$GITHUB_REF")
+            args=(); for r in "${refs[@]}"; do args+=(-t "$r"); done
+            docker build "${args[@]}" -f "ventas-ia/Dockerfile.$img" --build-arg GIT_SHA="$GITHUB_SHA" ventas-ia
+            for r in "${refs[@]}"; do docker push "$r"; done
+          done
+
+  desplegar:
+    needs: publicar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NS: ventas
+      BUCKET: ${{ vars.VENTAS_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER_TF }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ vars.GKE_CLUSTER }}
+          location: ${{ env.ZONE }}
+          project_id: ${{ vars.VENTAS_PROJECT_ID }}
+
+      - uses: azure/setup-helm@v4
+
+      - name: ¿Hay una versión activa del modelo?
+        id: modelo
+        run: |
+          if gcloud storage ls "gs://$BUCKET/models/active.json" >/dev/null 2>&1; then
+            echo "primero=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "primero=true" >> "$GITHUB_OUTPUT"; echo "Primer despliegue: se entrena antes de esperar a la API."
+          fi
+
+      - name: helm upgrade --install
+        env:
+          AR: ${{ env.REGION }}-docker.pkg.dev/${{ vars.VENTAS_PROJECT_ID }}/${{ env.AR_REPO }}
+          REPLICAS: ${{ inputs.replicas || '2' }}
+          HPA: ${{ inputs.hpa && 'true' || 'false' }}
+          MONITORING: ${{ vars.VENTAS_MONITORING || 'false' }}
+        run: |
+          helm upgrade --install ventas helm/charts/ventas -n "$NS" --create-namespace \
+            --set image.registry="$AR" --set image.tag="$GITHUB_SHA" \
+            --set bucket="$BUCKET" --set gsa="${{ vars.VENTAS_GSA }}" \
+            --set api.replicas="$REPLICAS" --set api.autoscaling.enabled="$HPA" \
+            --set monitoring.enabled="$MONITORING"
+
+      - name: Entrenar
+        if: steps.modelo.outputs.primero == 'true' || inputs.entrenar
+        run: |
+          kubectl -n "$NS" rollout status statefulset/ventas-postgres --timeout=5m
+          job="ventas-trainer-gh-${GITHUB_RUN_ID}"
+          kubectl -n "$NS" create job "$job" --from=cronjob/ventas-trainer
+          kubectl -n "$NS" wait "job/$job" --for=condition=complete --timeout=20m \
+            || { kubectl -n "$NS" logs "job/$job" --tail=50; exit 1; }
+          kubectl -n "$NS" logs "job/$job" --tail=5
+
+      - name: Esperar a la API
+        run: |
+          kubectl -n "$NS" rollout status deploy/ventas-api --timeout=10m
+          kubectl -n "$NS" get pods,svc,hpa,cronjob
+
+      - name: Prueba de humo (/healthz y /predict desde adentro del pod)
+        run: |
+          kubectl -n "$NS" exec deploy/ventas-api -- python -c '
+          import json, urllib.request as u
+          print(u.urlopen("http://localhost:8000/healthz").read().decode())
+          r = u.Request("http://localhost:8000/predict", method="POST", headers={"content-type": "application/json"},
+                        data=json.dumps({"cliente": 1, "mes": "2026-09", "productos": ["Placa STD 12,5", "Montante 34", "Solera 35"]}).encode())
+          print(u.urlopen(r).read().decode())'
+
+      - name: Corrida de cierre de mes
+        if: inputs.puntuar
+        run: |
+          job="ventas-puntuar-gh-${GITHUB_RUN_ID}"
+          kubectl -n "$NS" create job "$job" --from=cronjob/ventas-puntuar
+          kubectl -n "$NS" wait "job/$job" --for=condition=complete --timeout=20m \
+            || { kubectl -n "$NS" logs "job/$job" --tail=50; exit 1; }
+          kubectl -n "$NS" logs "job/$job"

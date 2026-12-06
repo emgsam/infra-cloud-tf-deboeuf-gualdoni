@@ -1,0 +1,80 @@
+# Chart del trabajo final. Instalar con el nombre "ventas" en el namespace "ventas":
+#   helm upgrade --install ventas helm/charts/ventas -n ventas --create-namespace \
+#     --set image.registry=us-central1-docker.pkg.dev/<PROYECTO>/infra-cloud-template \
+#     --set image.tag=<git sha> --set bucket=<bucket> --set gsa=<cuenta de los pods>
+# Los nombres (ventas-api, ventas-postgres, cuentas ventas-api y ventas-jobs) son
+# fijos porque Terraform da permisos de Workload Identity a esas cuentas.
+
+image:
+  # <REGION>-docker.pkg.dev/<PROJECT_ID>/infra-cloud-template. Vacío = imágenes locales (k3d).
+  registry: ""
+  api: ventas-api
+  trainer: ventas-trainer
+  tag: local
+  pullPolicy: IfNotPresent
+
+# Bucket de Terraform (output bucket): datos en gs://<bucket>/data, versiones en gs://<bucket>/models.
+bucket: ""
+# Cuenta de servicio de GCP de los pods (output pods_service_account). Vacío = sin Workload Identity.
+gsa: ""
+# Sin bucket (k3d): datos y modelos en un volumen del nodo.
+local:
+  datosPath: /data/ventas/datos
+  modelosPath: /data/ventas/modelos
+
+api:
+  # Las pruebas de carga cambian esto a 1, 3 y 5 con el HPA apagado.
+  replicas: 2
+  reloadSeconds: 30
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi # el modelo de los 20 accesorios ocupa unos 650 MB cargado
+    limits:
+      cpu: "1"
+      memory: 1536Mi # al cambiar de versión conviven la vieja y la nueva unos segundos
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 60
+
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  storage: 5Gi
+  storageClassName: "" # vacío = la de defecto (standard-rwo en GKE, local-path en k3d)
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+# Entrenamiento: un Job por cada `helm upgrade` con trainer.run=true, y un CronJob mensual.
+trainer:
+  run: false
+  mesCorte: auto # o AAAA-MM
+  mesesTest: 1
+  sinBusqueda: false
+  cronjob:
+    enabled: true
+    schedule: "0 6 2 * *" # el día 2 de cada mes, cuando ya están las facturas del mes anterior
+  resources:
+    requests: {cpu: "1", memory: 1536Mi}
+    limits: {cpu: "2", memory: 3Gi}
+
+# Corrida de cierre de mes: puntúa todas las compras de un mes contra la API, en paralelo.
+scoring:
+  run: false
+  mes: auto
+  paralelo: 16
+  repeticiones: 1
+  cronjob:
+    enabled: true
+    schedule: "0 8 2 * *" # dos horas después del reentrenamiento
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+# Prometheus (kube-prometheus-stack del lab 6): ServiceMonitor, alertas y tablero de Grafana.
+monitoring:
+  enabled: false
+  release: kube-prom # etiqueta release que el chart de Prometheus usa para elegir las reglas

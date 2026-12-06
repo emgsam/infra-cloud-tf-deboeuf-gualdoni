@@ -1,0 +1,65 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ventas-api
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ventas-api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+# Alertas propias del servicio. Se ven en Prometheus > Alerts (Alertmanager está apagado en el lab 6).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ventas
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+    release: {{ .Values.monitoring.release }}
+spec:
+  groups:
+    - name: ventas
+      rules:
+        - alert: VentasLatenciaAlta
+          expr: |
+            histogram_quantile(0.95, sum by (le) (rate(ventas_request_seconds_bucket{endpoint="/predict"}[5m]))) > 1
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "El p95 de /predict pasó 1 s durante 5 minutos"
+        - alert: VentasErrores
+          expr: |
+            sum(rate(ventas_requests_total{status=~"5.."}[5m])) / sum(rate(ventas_requests_total[5m])) > 0.05
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "Más del 5 % de las peticiones a la API terminan en error 5xx"
+        - alert: VentasVersionesDistintas
+          expr: count(count by (version) (ventas_modelo_info == 1)) > 1
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "Hay réplicas sirviendo versiones distintas del modelo hace más de 10 minutos"
+        - alert: VentasDescartesBase
+          expr: increase(ventas_db_descartes_total[15m]) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: "La API no pudo registrar peticiones en Postgres (¿la base está caída?)"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ventas-dashboard
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  ventas.json: |-
+    {{- .Files.Get "dashboards/ventas.json" | nindent 4 }}
+{{- end }}

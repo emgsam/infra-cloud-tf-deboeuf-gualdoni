@@ -1,0 +1,145 @@
+{{- /*
+Entrenamiento y corrida de cierre de mes. Cada uno puede correr:
+  - una vez, con `helm upgrade ... --set trainer.run=true` (o scoring.run=true): un Job por revisión;
+  - todos los meses, con el CronJob.
+*/}}
+{{- define "ventas.trainerPod" -}}
+serviceAccountName: ventas-jobs
+restartPolicy: Never
+{{- include "ventas.podSecurity" . | nindent 0 }}
+containers:
+  - name: trainer
+    image: {{ include "ventas.image" (list . .Values.image.trainer) }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    env:
+      - {name: DATA_URI, value: {{ include "ventas.dataUri" . | quote }}}
+      - {name: MODELS_URI, value: {{ include "ventas.modelsUri" . | quote }}}
+      - {name: MES_CORTE, value: {{ .Values.trainer.mesCorte | quote }}}
+      - {name: MESES_TEST, value: {{ .Values.trainer.mesesTest | quote }}}
+      - {name: SIN_BUSQUEDA, value: {{ ternary "1" "" .Values.trainer.sinBusqueda | quote }}}
+      {{- include "ventas.dbEnv" . | nindent 6 }}
+    resources:
+      {{- toYaml .Values.trainer.resources | nindent 6 }}
+    {{- with include "ventas.localMounts" . }}
+    volumeMounts:
+      {{- . | nindent 6 }}
+    {{- end }}
+{{- with include "ventas.localVolumes" . }}
+volumes:
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "ventas.scoringPod" -}}
+serviceAccountName: ventas-jobs
+restartPolicy: Never
+{{- include "ventas.podSecurity" . | nindent 0 }}
+containers:
+  - name: puntuar
+    image: {{ include "ventas.image" (list . .Values.image.trainer) }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    command: ["python", "puntuar_mes.py"]
+    env:
+      - {name: DATA_URI, value: {{ include "ventas.dataUri" . | quote }}}
+      - {name: API_URL, value: "http://ventas-api:8000"}
+      - {name: MES, value: {{ .Values.scoring.mes | quote }}}
+      - {name: PARALELO, value: {{ .Values.scoring.paralelo | quote }}}
+      - {name: REPETICIONES, value: {{ .Values.scoring.repeticiones | quote }}}
+    resources:
+      {{- toYaml .Values.scoring.resources | nindent 6 }}
+    {{- with include "ventas.localMounts" . }}
+    volumeMounts:
+      {{- . | nindent 6 }}
+    {{- end }}
+{{- with include "ventas.localVolumes" . }}
+volumes:
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- if .Values.trainer.run }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ventas-trainer-{{ .Release.Revision }}
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+    app.kubernetes.io/name: ventas-trainer
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ventas-trainer
+    spec:
+      {{- include "ventas.trainerPod" . | nindent 6 }}
+{{- end }}
+{{- if .Values.trainer.cronjob.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ventas-trainer
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.trainer.cronjob.schedule | quote }}
+  timeZone: America/Argentina/Buenos_Aires
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ventas-trainer
+        spec:
+          {{- include "ventas.trainerPod" . | nindent 10 }}
+{{- end }}
+{{- if .Values.scoring.run }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ventas-puntuar-{{ .Release.Revision }}
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+    app.kubernetes.io/name: ventas-puntuar
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ventas-puntuar
+    spec:
+      {{- include "ventas.scoringPod" . | nindent 6 }}
+{{- end }}
+{{- if .Values.scoring.cronjob.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ventas-puntuar
+  labels:
+    {{- include "ventas.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.scoring.cronjob.schedule | quote }}
+  timeZone: America/Argentina/Buenos_Aires
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: ventas-puntuar
+        spec:
+          {{- include "ventas.scoringPod" . | nindent 10 }}
+{{- end }}
