@@ -35,8 +35,8 @@ grafana:
       cpu: 50m
       memory: 128Mi
     limits:
-      cpu: 200m
-      memory: 256Mi
+      cpu: 500m
+      memory: 512Mi # con 256Mi lo mataba el OOM al abrir el tablero en GKE
   sidecar:
     # Loads observability/dashboards/*.json from ConfigMaps labeled
     # grafana_dashboard=1, in any namespace.
