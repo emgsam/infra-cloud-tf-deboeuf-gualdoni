@@ -13,6 +13,10 @@ spec:
     - port: http
       path: /metrics
       interval: 15s
+      # La API ya tiene una etiqueta "endpoint" (la ruta: /predict, /healthz...). Sin esto,
+      # Prometheus le pone encima la suya (endpoint="http", el puerto) y renombra la nuestra a
+      # exported_endpoint, así que el tablero y la alerta de latencia no encuentran nada.
+      honorLabels: true
 ---
 # Alertas propias del servicio. Se ven en Prometheus > Alerts (Alertmanager está apagado en el lab 6).
 apiVersion: monitoring.coreos.com/v1
