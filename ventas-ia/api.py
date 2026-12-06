@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+import anyio
 import joblib
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -161,8 +162,19 @@ def metrics() -> Response:
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
+# Las predicciones pasan de a una por proceso. El Random Forest suelta y retoma el GIL en
+# cada árbol: con varios hilos prediciendo a la vez se frenan entre ellos (medido: 18 pedidos/s
+# con 1 usuario y 6,6 con 5). En fila, cada pod da su máximo y /healthz y /metrics siguen
+# respondiendo en el event loop. Para más capacidad, más réplicas (eso es lo que mide k6).
+_limitador = anyio.CapacityLimiter(int(os.environ.get("PREDICCIONES_EN_PARALELO", "1")))
+
+
 @app.post("/predict")
-def predict(pedido: PedidoPrediccion) -> dict[str, Any]:
+async def predict(pedido: PedidoPrediccion) -> dict[str, Any]:
+    return await anyio.to_thread.run_sync(_predecir, pedido, limiter=_limitador)
+
+
+def _predecir(pedido: PedidoPrediccion) -> dict[str, Any]:
     inicio = time.perf_counter()
     with _lock:
         bundle, version = _estado["bundle"], _estado["version"]

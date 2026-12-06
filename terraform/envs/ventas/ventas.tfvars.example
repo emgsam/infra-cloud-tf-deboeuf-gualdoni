@@ -1,0 +1,10 @@
+# cp ventas.tfvars.example ventas.tfvars   (ventas.tfvars no se sube: está en .gitignore)
+project_id = "unlu-ia-deboeuf"
+
+# Sube los datos al bucket desde la copia local del repo del Curso 1:
+# datos_dir = "/mnt/c/Users/<usuario>/Documents/TP-introduccion-a-la-ia/datos"
+
+# Alerta de presupuesto (opcional): gcloud billing accounts list
+# billing_account = "XXXXXX-XXXXXX-XXXXXX"
+# budget_amount   = 20
+# budget_currency = "USD"

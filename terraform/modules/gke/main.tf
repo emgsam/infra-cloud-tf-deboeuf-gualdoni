@@ -21,6 +21,15 @@ resource "google_container_cluster" "this" {
   release_channel {
     channel = "REGULAR"
   }
+
+  # Trabajo final: Workload Identity, para que los pods usen una cuenta de
+  # servicio de GCP sin claves JSON. Apagado por defecto (clases 5-8).
+  dynamic "workload_identity_config" {
+    for_each = var.workload_pool == "" ? [] : [var.workload_pool]
+    content {
+      workload_pool = workload_identity_config.value
+    }
+  }
 }
 
 resource "google_container_node_pool" "primary" {
@@ -42,6 +51,14 @@ resource "google_container_node_pool" "primary" {
     labels = {
       environment = var.environment
       managed_by  = "opentofu"
+    }
+
+    # Con Workload Identity los pods piden credenciales al metadata server de GKE.
+    dynamic "workload_metadata_config" {
+      for_each = var.workload_pool == "" ? [] : [1]
+      content {
+        mode = "GKE_METADATA"
+      }
     }
   }
 

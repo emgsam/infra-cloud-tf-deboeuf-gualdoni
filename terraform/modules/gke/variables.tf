@@ -43,3 +43,9 @@ variable "max_node_count" {
   type        = number
   default     = 3
 }
+
+variable "workload_pool" {
+  description = "Workload Identity pool, \"<PROJECT_ID>.svc.id.goog\". Empty = off (the default for classes 5-8)."
+  type        = string
+  default     = ""
+}

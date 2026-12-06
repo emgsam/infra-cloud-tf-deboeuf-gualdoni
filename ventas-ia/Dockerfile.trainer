@@ -9,7 +9,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY ventas/ ventas/
-COPY train.py .
+COPY train.py puntuar_mes.py ./
 
 # Sin root: el Job no necesita privilegios
 RUN useradd --create-home --uid 10001 trainer

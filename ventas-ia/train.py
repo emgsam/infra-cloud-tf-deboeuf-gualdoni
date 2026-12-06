@@ -41,7 +41,7 @@ def _args(argv=None) -> argparse.Namespace:
     p.add_argument("--modelos", default=os.environ.get("MODELS_URI", "../modelos"),
                    help="carpeta o gs:// donde se guardan las versiones")
     p.add_argument("--mes-corte", default=os.environ.get("MES_CORTE"), required=not os.environ.get("MES_CORTE"),
-                   help="último mes de entrenamiento, AAAA-MM")
+                   help="último mes de entrenamiento, AAAA-MM, o auto (el último mes que deja --meses-test para evaluar)")
     p.add_argument("--meses-test", type=int, default=int(os.environ.get("MESES_TEST", "1")),
                    help="meses siguientes al corte que se usan como test (default 1)")
     p.add_argument("--sin-busqueda", action="store_true",
@@ -49,6 +49,14 @@ def _args(argv=None) -> argparse.Namespace:
                    help="usa los hiperparámetros globales del Curso 1 en vez de buscar por accesorio")
     p.add_argument("--version", default=None, help="nombre de la versión (default: fecha y hora UTC)")
     return p.parse_args(argv)
+
+
+def corte_automatico(compras, meses_test: int) -> str:
+    """El último mes que todavía deja `meses_test` meses posteriores para evaluar."""
+    meses = sorted(compras.info["mes"].unique())
+    if len(meses) <= meses_test:
+        raise ValueError(f"hacen falta más de {meses_test} meses de datos para cortar en automático")
+    return str(meses[-1 - meses_test])
 
 
 def _version_activa(modelos: str) -> str | None:
@@ -62,11 +70,14 @@ def main(argv=None) -> dict:
     a = _args(argv)
     inicio = datetime.now(timezone.utc)
     version = a.version or inicio.strftime("v%Y%m%d_%H%M%S")
-    print(f"== {version}: corte {a.mes_corte}, test {a.meses_test} mes(es), datos {a.datos}", flush=True)
 
     # 1. Cargar y preparar
     lineas, productos = cargar_lineas(a.datos)
     compras = armar_compras(lineas, productos)
+    if a.mes_corte == "auto":
+        # Reentrenamiento mensual (CronJob): corta donde los datos nuevos dejan meses_test para evaluar
+        a.mes_corte = corte_automatico(compras, a.meses_test)
+    print(f"== {version}: corte {a.mes_corte}, test {a.meses_test} mes(es), datos {a.datos}", flush=True)
     train, test, meses_test = separar(compras, a.mes_corte, a.meses_test)
     print(f"compras: train {len(train)} | test {len(test)} ({', '.join(meses_test)})", flush=True)
 

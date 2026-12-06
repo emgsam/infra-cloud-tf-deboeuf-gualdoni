@@ -1,0 +1,14 @@
+# k3d/k3s: imágenes importadas con `k3d image import`, datos y modelos en carpetas del nodo.
+#   k3d cluster create infra-cloud --volume "$PWD/../TP-introduccion-a-la-ia/datos:/data/ventas/datos@all"
+#   helm upgrade --install ventas helm/charts/ventas -n ventas --create-namespace -f helm/charts/ventas/values-k3s.yaml --set trainer.run=true
+image:
+  registry: ""
+  tag: local
+  pullPolicy: Never
+api:
+  replicas: 1
+trainer:
+  sinBusqueda: true # 20 s en vez de 2 min en una laptop
+  cronjob: {enabled: false}
+scoring:
+  cronjob: {enabled: false}

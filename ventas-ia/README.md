@@ -1,11 +1,12 @@
 # ventas-ia · servicio de IA de ventas perdidas
 
-Trabajo Final del Curso 2 ([diagramas de arquitectura](../docs/arquitectura.md)). Es el modelo del Trabajo Final del Curso 1 (Random Forest por accesorio)
+Trabajo Final del Curso 2 ([diagramas de arquitectura](../docs/arquitectura.md), [despliegue en GKE](../docs/despliegue-gke.md)). Es el modelo del Trabajo Final del Curso 1 (Random Forest por accesorio)
 convertido en dos servicios que comparten el paquete `ventas/`:
 
 | Pieza | Imagen | Qué hace |
 |---|---|---|
 | `train.py` | `Dockerfile.trainer` | Ciclo de vida: entrenar → evaluar → versionar → guardar → registrar. Corre como Job |
+| `puntuar_mes.py` | `Dockerfile.trainer` | Corrida de cierre de mes: manda todas las compras de un mes a `/predict` en paralelo. Es la carga real (y la del HPA) |
 | `api.py` | `Dockerfile.api` | FastAPI: `/predict`, `/healthz`, `/metrics`, `/versions`, `/versions/{v}/activate`, `/sugerencias/{id}/seguimiento` |
 | `ventas/datos.py` | | Carga el extracto y arma la tabla de compras cliente-mes (Etapa 1 de la notebook) |
 | `ventas/modelo.py` | | Random Forest por accesorio, regresión logística, línea base, regla de activación, `sugerir()` |
@@ -45,7 +46,7 @@ MODELS_URI=./modelos uv run --python 3.12 --with-requirements requirements-api.t
 
 Opciones del trainer (también como variables de entorno `DATA_URI`, `MODELS_URI`, `MES_CORTE`, `MESES_TEST`, `SIN_BUSQUEDA`):
 
-- `--mes-corte`: último mes de entrenamiento. El test es el mes siguiente (`--meses-test` para más).
+- `--mes-corte`: último mes de entrenamiento. El test es el mes siguiente (`--meses-test` para más). Con `auto` corta en el último mes que deja meses de test (lo usa el CronJob mensual).
 - `--sin-busqueda`: usa los hiperparámetros globales del Curso 1 en vez de buscar por accesorio (de 2 minutos a 20 segundos).
 - `DATABASE_URL`: si está, registra la corrida en `trainings` y `model_versions`.
 

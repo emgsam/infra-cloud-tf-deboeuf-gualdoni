@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ventas
+description: "Trabajo final: API de accesorios que faltan, Postgres, entrenamiento y corrida de cierre de mes."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

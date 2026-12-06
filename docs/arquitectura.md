@@ -108,8 +108,12 @@ flowchart TB
 
 | Pieza | Estado |
 |---|---|
-| API, trainer, Postgres y Docker Compose | Hecho (PR #1) |
+| API, trainer, Postgres y Docker Compose | Hecho |
 | CI: tests y build de las dos imágenes | Hecho |
-| Terraform: bucket, Workload Identity, node pool `e2-standard-2`, presupuesto | Pendiente |
-| Charts de Helm (api, trainer, postgres) y `deploy.yml` | Pendiente |
-| Prometheus/Grafana, k6 | Pendiente |
+| Corrida de cierre de mes (`puntuar_mes.py`) y reentrenamiento con corte automático | Hecho |
+| Terraform `envs/ventas`: red, GKE con Workload Identity, bucket, cuenta de los pods, OIDC del repo, presupuesto | Hecho, falta `tofu apply` |
+| Chart `helm/charts/ventas`: API, Postgres, Jobs y CronJobs, HPA, alertas y tablero | Hecho, falta instalar en GKE |
+| Workflow `ventas.yml`: build, push y deploy por OIDC | Hecho, falta cargar las variables |
+| k6: `loadtest/ventas-matriz.sh` (12 corridas) | Hecho, falta correr en GKE |
+
+Los pasos para levantarlo, medirlo y bajarlo están en [despliegue-gke.md](despliegue-gke.md).
