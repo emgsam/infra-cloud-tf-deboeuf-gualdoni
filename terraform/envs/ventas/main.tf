@@ -196,7 +196,7 @@ resource "google_billing_budget" "ventas" {
   count = var.billing_account == "" ? 0 : 1
 
   billing_account = var.billing_account
-  display_name    = "TF ventas ${var.sufijo}"
+  display_name    = "TF ventas"
 
   budget_filter {
     projects = ["projects/${data.google_project.this.number}"]
