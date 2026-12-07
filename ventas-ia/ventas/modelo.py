@@ -2,10 +2,13 @@
 
 Para cada accesorio se entrena un Random Forest que estima, a partir del resto de
 los productos de la compra, la probabilidad de que el cliente lo lleve. El modelo
-se compara contra dos referencias:
+se compara contra tres referencias:
   - regresión logística (el modelo lineal visto en el curso)
-  - línea base de frecuencia histórica: "si lleva un producto que en el pasado
-    vino acompañado de este accesorio en al menos la mitad de las compras, ofrecerlo"
+  - co-ocurrencia: "si lleva un producto que en el pasado vino acompañado de este
+    accesorio en al menos la mitad de las compras, ofrecerlo"
+  - historia del cliente: "ofrecerle lo que el mismo cliente llevó en al menos la
+    mitad de sus meses anteriores". Es la regla simple más difícil de superar y es
+    la línea base de la regla de activación.
 """
 
 from __future__ import annotations
@@ -67,6 +70,19 @@ def predecir_linea_base(disparadores: list[str], X: pd.DataFrame) -> np.ndarray:
     return (X[disparadores].sum(axis=1) > 0).astype(int).to_numpy()
 
 
+def historia_del_cliente(train: pd.DataFrame, clientes_train: pd.Series, accesorios: list[str],
+                         minimo: float = 0.5, meses_minimos: int = 2) -> pd.DataFrame:
+    """Para cada cliente y accesorio, 1 si lo llevó en al menos `minimo` de sus meses de
+    train (y tiene al menos `meses_minimos` meses). Un cliente sin historia queda en 0."""
+    por_cliente = train[accesorios].groupby(clientes_train.loc[train.index].values)
+    regla = (por_cliente.mean() >= minimo) & (por_cliente.size().to_numpy()[:, None] >= meses_minimos)
+    return regla.astype(int)
+
+
+def predecir_historia(regla: pd.DataFrame, clientes_test: pd.Series, acc: str) -> np.ndarray:
+    return clientes_test.map(regla[acc]).fillna(0).astype(int).to_numpy()
+
+
 # ---------------------------------------------------------- búsqueda de hiperparámetros
 def buscar_params(sub_train: pd.DataFrame, valid: pd.DataFrame, acc: str) -> dict[str, Any]:
     """Paso 2.10 de la notebook: mejor combinación de la grilla para un accesorio."""
@@ -84,15 +100,18 @@ def buscar_params(sub_train: pd.DataFrame, valid: pd.DataFrame, acc: str) -> dic
 # ------------------------------------------------------------------- entrenamiento
 def entrenar(train: pd.DataFrame, test: pd.DataFrame, accesorios: list[str],
              validacion: tuple[pd.DataFrame, pd.DataFrame] | None = None,
-             log=print) -> dict[str, Any]:
+             clientes: pd.Series | None = None, log=print) -> dict[str, Any]:
     """Entrena y evalúa todos los accesorios. Devuelve el bundle del modelo y sus métricas.
 
     validacion = (sub_train, valid): si se pasa, se busca la mejor combinación de la
     grilla para cada accesorio; si no, se usan los parámetros globales del Curso 1.
+    clientes: cliente_id de cada compra (índice compra_id). Si se pasa, se evalúa
+    también la historia del cliente, que es la línea base de la regla de activación.
     """
     inicio = time.perf_counter()
     modelos, params_acc, base_acc = {}, {}, {}
-    m_train, m_test, m_logreg, m_base = {}, {}, {}, {}
+    m_train, m_test, m_logreg, m_base, m_hist = {}, {}, {}, {}, {}
+    regla_hist = historia_del_cliente(train, clientes, accesorios) if clientes is not None else None
 
     for i, acc in enumerate(accesorios, start=1):
         Xtr, ytr = train.drop(columns=acc), train[acc]
@@ -111,8 +130,12 @@ def entrenar(train: pd.DataFrame, test: pd.DataFrame, accesorios: list[str],
 
         base_acc[acc] = entrenar_linea_base(train, acc)
         m_base[acc] = metricas(yte, predecir_linea_base(base_acc[acc], Xte))
+        hist = ""
+        if regla_hist is not None:
+            m_hist[acc] = metricas(yte, predecir_historia(regla_hist, clientes.loc[test.index], acc))
+            hist = f" | historia {m_hist[acc]['f1']:.2f}"
         log(f"[{i:2d}/{len(accesorios)}] {acc:<22} F1 test {m_test[acc]['f1']:.2f}"
-            f" | logística {m_logreg[acc]['f1']:.2f} | base {m_base[acc]['f1']:.2f}")
+            f" | logística {m_logreg[acc]['f1']:.2f} | co-ocurrencia {m_base[acc]['f1']:.2f}{hist}")
 
     duracion = time.perf_counter() - inicio
     confiables = [a for a in accesorios if m_test[a]["f1"] >= F1_CONFIABLE]
@@ -134,9 +157,11 @@ def entrenar(train: pd.DataFrame, test: pd.DataFrame, accesorios: list[str],
             "f1_test": round(_promedio(m_test), 4),
             "accuracy_test": round(_promedio(m_test, "accuracy"), 4),
             "f1_logistica_test": round(_promedio(m_logreg), 4),
-            "f1_baseline_test": round(_promedio(m_base), 4),
+            "f1_baseline_test": round(_promedio(m_base), 4),  # co-ocurrencia
+            "f1_historia_test": round(_promedio(m_hist), 4) if m_hist else None,
             "por_accesorio": {a: {"train": m_train[a], "test": m_test[a],
-                                  "logistica_test": m_logreg[a], "baseline_test": m_base[a]}
+                                  "logistica_test": m_logreg[a], "baseline_test": m_base[a],
+                                  **({"historia_test": m_hist[a]} if a in m_hist else {})}
                               for a in accesorios},
         },
         "accesorios_confiables": confiables,
@@ -198,6 +223,9 @@ def comparar_versiones(test: pd.DataFrame, pred_nueva: dict[str, np.ndarray],
 
 def decidir(f1_test: float, f1_base: float, comparacion: dict[str, float] | None) -> tuple[str, str]:
     """Regla de activación: supera a la línea base y no es peor que la activa.
+
+    La línea base es la historia del cliente (la regla simple más fuerte, F1 0,33 con
+    datos reales); la co-ocurrencia (0,13) sería una vara demasiado fácil.
 
     "Peor" quiere decir peor con evidencia: todo el intervalo del 95 % de la diferencia
     (nueva - activa) queda por debajo de 0. Una caída que entra en el ruido de un mes
