@@ -1,6 +1,10 @@
 # k3d/k3s: imágenes importadas con `k3d image import`, datos y modelos en carpetas del nodo.
 #   k3d cluster create infra-cloud --volume "$PWD/../TP-introduccion-a-la-ia/datos:/data/ventas/datos@all"
+#   docker exec k3d-infra-cloud-server-0 sh -c 'mkdir -p /data/ventas/modelos && chown -R 10001:10001 /data/ventas/modelos'
 #   helm upgrade --install ventas helm/charts/ventas -n ventas --create-namespace -f helm/charts/ventas/values-k3s.yaml --set trainer.run=true
+# El chown hace falta porque Kubernetes crea la carpeta hostPath como root y los pods corren
+# como el usuario 10001 (fsGroup no se aplica a hostPath). Sin eso el trainer entrena pero
+# falla al guardar: "PermissionError: /modelos/v...". En GKE no pasa: guarda en el bucket.
 image:
   registry: ""
   tag: local
