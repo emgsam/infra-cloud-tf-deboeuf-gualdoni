@@ -17,9 +17,12 @@ convertido en dos servicios que comparten el paquete `ventas/`:
 
 Cada corrida del trainer guarda `<modelos>/vAAAAMMDD_HHMMSS/model.joblib` y `metadata.json`
 (métricas en train y test, línea base, regresión logística, versión anterior, hiperparámetros por
-accesorio, duración, versiones de librerías y SHA de git). Si la versión **supera a la línea base y su
-F1 no cae más de 0,01 respecto de la activa** (re-evaluada sobre el mismo mes), se escribe
-`<modelos>/active.json`. La API lee ese puntero al arrancar y cada `RELOAD_SECONDS`, así todas las
+accesorio, duración, versiones de librerías y SHA de git). Si la versión **supera a la línea base y no es
+peor que la activa**, se escribe `<modelos>/active.json`. "Peor" se decide con un bootstrap pareado
+por compra: las dos versiones puntúan las mismas compras del mes de test, se remuestrean esas compras
+1.000 veces y se calcula el intervalo del 95 % de la diferencia de F1 promedio. La nueva se rechaza
+solo si todo el intervalo queda por debajo de 0. Una tolerancia fija (antes, 0,01) era menor que lo
+que el F1 varía de un mes a otro con el mismo modelo. La API lee ese puntero al arrancar y cada `RELOAD_SECONDS`, así todas las
 réplicas sirven la misma versión.
 
 ## Correrlo en local

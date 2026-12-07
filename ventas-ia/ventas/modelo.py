@@ -144,26 +144,75 @@ def entrenar(train: pd.DataFrame, test: pd.DataFrame, accesorios: list[str],
     return {"bundle": bundle, "resultado": resultado}
 
 
+def predecir_bundle(bundle: dict[str, Any], test: pd.DataFrame) -> dict[str, np.ndarray]:
+    """Predicción 1/0 de cada accesorio de un modelo guardado sobre un período."""
+    tabla = test.reindex(columns=bundle["columnas"], fill_value=0)
+    return {acc: np.asarray(bundle["modelos"][acc].predict(tabla.drop(columns=acc)))
+            for acc in bundle["accesorios"]}
+
+
 def evaluar_bundle(bundle: dict[str, Any], test: pd.DataFrame) -> float:
     """F1 promedio de un modelo ya guardado sobre otro período (para comparar versiones)."""
-    tabla = test.reindex(columns=bundle["columnas"], fill_value=0)
-    f1s = []
-    for acc in bundle["accesorios"]:
-        modelo = bundle["modelos"][acc]
-        pred = modelo.predict(tabla.drop(columns=acc))
-        f1s.append(f1_score(tabla[acc], pred, zero_division=0))
+    pred = predecir_bundle(bundle, test)
+    f1s = [f1_score(test[acc] if acc in test else np.zeros(len(test)), p, zero_division=0)
+           for acc, p in pred.items()]
     return float(np.mean(f1s)) if f1s else 0.0
 
 
-def decidir(f1_test: float, f1_base: float, f1_anterior: float | None,
-            tolerancia: float = 0.01) -> tuple[str, str]:
-    """Regla de activación de la propuesta: supera a la línea base y no empeora la anterior."""
+def _f1_vectorizado(y: np.ndarray, p: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """F1 de cada remuestreo (una fila de idx por remuestreo), sin bucles de Python."""
+    tp = (y & p)[idx].sum(axis=1)
+    fp = (~y & p)[idx].sum(axis=1)
+    fn = (y & ~p)[idx].sum(axis=1)
+    den = 2 * tp + fp + fn
+    return np.where(den > 0, 2 * tp / np.maximum(den, 1), 0.0)
+
+
+def comparar_versiones(test: pd.DataFrame, pred_nueva: dict[str, np.ndarray],
+                       pred_activa: dict[str, np.ndarray], n: int = 1000,
+                       semilla: int = SEMILLA) -> dict[str, float]:
+    """Bootstrap pareado por compra de la diferencia de F1 promedio (nueva - activa).
+
+    Se remuestrean las compras cliente-mes del período de test con reposición y, en
+    cada remuestreo, se calcula el F1 promedio de las dos versiones sobre las MISMAS
+    compras. Así la variación que viene de qué clientes compraron ese mes afecta a las
+    dos por igual, y lo que queda es la diferencia entre los modelos.
+    """
+    accesorios = [a for a in pred_nueva if a in pred_activa and a in test]
+    rng = np.random.default_rng(semilla)
+    idx = rng.integers(0, len(test), size=(n, len(test)))
+    dif = np.zeros(n)
+    for acc in accesorios:
+        y = test[acc].to_numpy().astype(bool)
+        dif += _f1_vectorizado(y, pred_nueva[acc].astype(bool), idx)
+        dif -= _f1_vectorizado(y, pred_activa[acc].astype(bool), idx)
+    dif /= max(len(accesorios), 1)
+    return {
+        "diferencia": round(float(np.mean(dif)), 4),
+        "ic95_inf": round(float(np.percentile(dif, 2.5)), 4),
+        "ic95_sup": round(float(np.percentile(dif, 97.5)), 4),
+        "remuestreos": n,
+        "compras": len(test),
+    }
+
+
+def decidir(f1_test: float, f1_base: float, comparacion: dict[str, float] | None) -> tuple[str, str]:
+    """Regla de activación: supera a la línea base y no es peor que la activa.
+
+    "Peor" quiere decir peor con evidencia: todo el intervalo del 95 % de la diferencia
+    (nueva - activa) queda por debajo de 0. Una caída que entra en el ruido de un mes
+    no frena la versión nueva, que además está entrenada con datos más recientes.
+    """
     if f1_test <= f1_base:
         return "rechazada", f"F1 {f1_test:.3f} no supera a la línea base {f1_base:.3f}"
-    if f1_anterior is not None and f1_test < f1_anterior - tolerancia:
-        return "rechazada", (f"F1 {f1_test:.3f} empeora a la versión activa "
-                             f"{f1_anterior:.3f} en más de {tolerancia}")
-    return "activada", "supera a la línea base y no empeora a la versión activa"
+    if comparacion is not None and comparacion["ic95_sup"] < 0:
+        return "rechazada", (f"es peor que la versión activa: diferencia {comparacion['diferencia']:+.3f}, "
+                             f"IC 95 % [{comparacion['ic95_inf']:+.3f}, {comparacion['ic95_sup']:+.3f}]")
+    if comparacion is None:
+        return "activada", "supera a la línea base (no hay versión activa)"
+    return "activada", (f"supera a la línea base y no es peor que la activa: diferencia "
+                        f"{comparacion['diferencia']:+.3f}, IC 95 % [{comparacion['ic95_inf']:+.3f}, "
+                        f"{comparacion['ic95_sup']:+.3f}]")
 
 
 # ------------------------------------------------------------------------ predicción
