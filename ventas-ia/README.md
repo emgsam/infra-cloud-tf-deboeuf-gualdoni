@@ -9,16 +9,18 @@ convertido en dos servicios que comparten el paquete `ventas/`:
 | `puntuar_mes.py` | `Dockerfile.trainer` | Corrida de cierre de mes: manda todas las compras de un mes a `/predict` en paralelo. Es la carga real (y la del HPA) |
 | `api.py` | `Dockerfile.api` | FastAPI: `/predict`, `/healthz`, `/metrics`, `/versions`, `/versions/{v}/activate`, `/sugerencias/{id}/seguimiento` |
 | `ventas/datos.py` | | Carga el extracto y arma la tabla de compras cliente-mes (Etapa 1 de la notebook) |
-| `ventas/modelo.py` | | Random Forest por accesorio, regresión logística, línea base, regla de activación, `sugerir()` |
+| `ventas/modelo.py` | | Random Forest por accesorio, regresión logística, co-ocurrencia, historia del cliente, regla de activación, `sugerir()` |
 | `ventas/almacen.py` | | Lee y escribe en una carpeta local o en `gs://` |
 | `ventas/registro.py` | | Tablas de Postgres (con `seguimientos` y la vista `conversion_por_accesorio`) y escritura asíncrona |
 
 ## Cómo se versiona
 
 Cada corrida del trainer guarda `<modelos>/vAAAAMMDD_HHMMSS/model.joblib` y `metadata.json`
-(métricas en train y test, línea base, regresión logística, versión anterior, hiperparámetros por
+(métricas en train y test, co-ocurrencia, historia del cliente, regresión logística, versión anterior, hiperparámetros por
 accesorio, duración, versiones de librerías y SHA de git). Si la versión **supera a la línea base y no es
-peor que la activa**, se escribe `<modelos>/active.json`. "Peor" se decide con un bootstrap pareado
+peor que la activa**, se escribe `<modelos>/active.json`. La línea base es la historia del cliente
+(ofrecerle lo que llevó en al menos la mitad de sus meses anteriores, F1 0,33 con los datos reales), no la
+co-ocurrencia (0,13), que es demasiado fácil de superar. "Peor" se decide con un bootstrap pareado
 por compra: las dos versiones puntúan las mismas compras del mes de test, se remuestrean esas compras
 1.000 veces y se calcula el intervalo del 95 % de la diferencia de F1 promedio. La nueva se rechaza
 solo si todo el intervalo queda por debajo de 0. Una tolerancia fija (antes, 0,01) era menor que lo

@@ -4,9 +4,10 @@ Corre como Job de Kubernetes (o con Docker Compose en local). Cada corrida:
   1. carga el extracto de facturas y arma la tabla de compras cliente-mes
   2. entrena un Random Forest por accesorio con los meses hasta --mes-corte
   3. evalúa en train y en el/los mes(es) siguientes (test), contra la regresión
-     logística, la línea base y la versión activa (re-evaluada sobre el mismo test)
+     logística, la co-ocurrencia, la historia del cliente y la versión activa
+     (re-evaluada sobre el mismo test)
   4. guarda model.joblib + metadata.json en <modelos>/vAAAAMMDD_HHMMSS/
-  5. si supera a la línea base y no es peor que la activa (bootstrap pareado por compra,
+  5. si supera a la historia del cliente (línea base) y no es peor que la activa (bootstrap pareado por compra,
      IC 95 % de la diferencia de F1), actualiza <modelos>/active.json
 
 Ejemplos:
@@ -91,7 +92,7 @@ def main(argv=None) -> dict:
         print(f"búsqueda por accesorio; validación con {[str(m) for m in ultimos]}", flush=True)
 
     # 2 y 3. Entrenar y evaluar
-    salida = entrenar(train, test, compras.accesorios, validacion)
+    salida = entrenar(train, test, compras.accesorios, validacion, clientes=compras.info["cliente_id"])
     bundle, resultado = salida["bundle"], salida["resultado"]
     bundle["version"] = version
     bundle["mapa_articulos"] = compras.mapa_articulos
@@ -108,7 +109,8 @@ def main(argv=None) -> dict:
         print(f"vs {anterior}: diferencia {comparacion['diferencia']:+.3f}, IC 95 % "
               f"[{comparacion['ic95_inf']:+.3f}, {comparacion['ic95_sup']:+.3f}] "
               f"({comparacion['compras']} compras, {comparacion['remuestreos']} remuestreos)", flush=True)
-    decision, motivo = decidir(m["f1_test"], m["f1_baseline_test"], comparacion)
+    # Línea base de la activación: la historia del cliente (la co-ocurrencia es demasiado fácil)
+    decision, motivo = decidir(m["f1_test"], m["f1_historia_test"], comparacion)
 
     # 4. Versionar y guardar
     metadata = {
@@ -145,7 +147,8 @@ def main(argv=None) -> dict:
         print("registrado en Postgres (model_versions y trainings)", flush=True)
 
     print(f"F1 test {m['f1_test']:.3f} | train {m['f1_train']:.3f} | logística {m['f1_logistica_test']:.3f}"
-          f" | base {m['f1_baseline_test']:.3f} | anterior {f1_anterior}", flush=True)
+          f" | co-ocurrencia {m['f1_baseline_test']:.3f} | historia {m['f1_historia_test']:.3f}"
+          f" | anterior {f1_anterior}", flush=True)
     print(f"confiables (F1 >= 0,5): {len(resultado['accesorios_confiables'])} de {len(compras.accesorios)}")
     print(f"duración {resultado['duracion_entrenamiento_s']} s -> {decision}: {motivo}", flush=True)
     return metadata

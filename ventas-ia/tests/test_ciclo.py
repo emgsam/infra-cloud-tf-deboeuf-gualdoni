@@ -8,7 +8,8 @@ from ventas import datos as datos_mod
 from ventas.datos import armar_compras, separar
 import numpy as np
 
-from ventas.modelo import comparar_versiones, decidir, entrenar, sugerir
+from ventas.modelo import (comparar_versiones, decidir, entrenar, historia_del_cliente,
+                           predecir_historia, sugerir)
 
 
 def test_tabla_de_compras(datos_sinteticos):
@@ -42,6 +43,16 @@ def test_entrena_y_sugiere(datos_sinteticos):
     assert sugerencias[0]["prioridad"] in {"Alta", "Media"}
     # lo que ya llevó no se sugiere
     assert all(s["accesorio"] != "Masilla" for s in sugerir(salida["bundle"], {"Placa", "Masilla"}))
+
+
+def test_historia_del_cliente():
+    # cliente 1: llevó A en 2 de sus 3 meses; cliente 2: en su único mes; cliente 3: nunca
+    train = pd.DataFrame({"A": [1, 1, 0, 1, 0]}, index=list("abcde"))
+    clientes = pd.Series([1, 1, 1, 2, 3], index=list("abcde"))
+    regla = historia_del_cliente(train, clientes, ["A"])
+    # al 2 le falta historia (1 solo mes) y el 4 es nuevo: a ninguno se le ofrece
+    test_clientes = pd.Series([1, 2, 3, 4], index=list("wxyz"))
+    assert list(predecir_historia(regla, test_clientes, "A")) == [1, 0, 0, 0]
 
 
 def _cmp(dif, inf, sup):
@@ -90,4 +101,5 @@ def test_ciclo_completo_versiona_y_activa(datos_sinteticos, tmp_path, monkeypatc
     assert m2["version_anterior"] == "v1"
     assert m2["f1_version_anterior_test"] is not None
     assert set(m2["comparacion_con_activa"]) >= {"diferencia", "ic95_inf", "ic95_sup"}
+    assert m2["metricas"]["f1_historia_test"] is not None
     assert (modelos / "v2" / "model.joblib").exists()
